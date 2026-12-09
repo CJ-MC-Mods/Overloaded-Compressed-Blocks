@@ -1,9 +1,7 @@
 **Version: 1.0.22 (Release)**
 
 * Updated to Minecraft 1.21.1 (NeoForge 21.1.171, Java 21)
-* Migrated built-in asset and data packs to `AddPackFindersEvent` with 1.21.1 `recipe/` and `loot_table/` formats
-* Delegated tool break speed and harvest checks to base blocks via `PlayerEvent.BreakSpeed` and `PlayerEvent.HarvestCheck`
-* Ported 1.15/1.16 improvements: pre-tiling texture downscaling, pixel-diff reload caching, `threadsToKeepFree`, progress logging, and `DecimalFormat` hardness tooltips
+* Version numbers are a bit messed up so just going one higher then anything local I have.
 
 -------------------------------------------------------------------
 
