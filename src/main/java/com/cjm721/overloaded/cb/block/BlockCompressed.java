@@ -3,75 +3,60 @@ package com.cjm721.overloaded.cb.block;
 import com.cjm721.overloaded.cb.config.ClientConfig;
 import com.cjm721.overloaded.cb.config.CompressedEntry;
 import com.cjm721.overloaded.cb.resources.CompressedBlockAssets;
-import com.google.common.collect.Lists;
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.util.ITooltipFlag;
-import net.minecraft.item.BlockItem;
-import net.minecraft.item.ItemStack;
-import net.minecraft.util.text.ITextComponent;
-import net.minecraft.util.text.StringTextComponent;
-import net.minecraft.world.IBlockReader;
-import net.minecraft.world.storage.loot.LootContext;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.level.block.Block;
 
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 import java.util.List;
-
-import static com.cjm721.overloaded.cb.CompressedBlocks.MODID;
 
 public class BlockCompressed extends Block {
 
-  private Block baseBlock;
+  private final ResourceLocation registryName;
+  private final Block baseBlock;
   private final int compressionLevel;
   private final CompressedEntry entry;
 
   private BlockCompressed compressed;
   private Block unCompressed;
 
-  BlockCompressed(@Nonnull String registryName, Block baseBlock, CompressedEntry entry, int compressionLevel) {
-    super(Properties.from(baseBlock).hardnessAndResistance((float) Math.min(baseBlock.getDefaultState().getBlockHardness(null,
-        null) * Math.pow(entry.hardnessMultiplier, compressionLevel), Float.MAX_VALUE)));
+  BlockCompressed(@Nonnull ResourceLocation registryName, Block baseBlock, CompressedEntry entry, int compressionLevel) {
+    super(Properties.ofLegacyCopy(baseBlock)
+        .mapColor(baseBlock.defaultMapColor())
+        .lightLevel(state -> baseBlock.defaultBlockState().getLightEmission())
+        .strength((float) Math.min(baseBlock.defaultDestroyTime() * Math.pow(entry.hardnessMultiplier, compressionLevel), Float.MAX_VALUE)));
 
-    setRegistryName(MODID, registryName + "_" + compressionLevel);
+    this.registryName = registryName;
     this.baseBlock = baseBlock;
-
     this.entry = entry;
     this.compressionLevel = compressionLevel;
   }
 
-  @Nullable
   @Override
-  public net.minecraftforge.common.ToolType getHarvestTool(BlockState state) {
-    return baseBlock.getHarvestTool(baseBlock.getDefaultState());
+  public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltip, TooltipFlag flagIn) {
+    if (ClientConfig.INSTANCE != null && ClientConfig.INSTANCE.showHardness.get()) {
+      tooltip.add(Component.literal(String.format("Hardness: %,d", Math.round((double) this.defaultDestroyTime()))));
+    }
+
+    super.appendHoverText(stack, context, tooltip, flagIn);
   }
 
-  @Override
-  public int getHarvestLevel(BlockState state) {
-    return baseBlock.getHarvestLevel(baseBlock.getDefaultState());
-  }
-
-  @OnlyIn(Dist.CLIENT)
-  @Override
-  public void addInformation(ItemStack stack, @Nullable IBlockReader worldIn, List<ITextComponent> tooltip, ITooltipFlag flagIn) {
-    if (ClientConfig.INSTANCE.showHardness.get())
-      tooltip.add(new StringTextComponent(String.format("Hardness: %,d", Math.round((double) ((BlockItem) stack.getItem())
-          .getBlock()
-          .getDefaultState()
-          .getBlockHardness(null, null)))));
-
-    super.addInformation(stack, worldIn, tooltip, flagIn);
-  }
-
-  @OnlyIn(Dist.CLIENT)
   public void registerModel() {
     CompressedBlockAssets.addToClientResourcesQueue(
-        new CompressedBlockAssets.CompressedResourceLocation(this.baseBlock.getRegistryName(), entry.texturePath,
-            getRegistryName(),
-            compressionLevel));
+        new CompressedBlockAssets.CompressedResourceLocation(
+            BuiltInRegistries.BLOCK.getKey(this.baseBlock),
+            entry.texturePath,
+            this.registryName,
+            compressionLevel
+        ));
+  }
+
+  public ResourceLocation getRegistryName() {
+    return registryName;
   }
 
   public Block getBaseBlock() {

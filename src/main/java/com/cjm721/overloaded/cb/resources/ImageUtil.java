@@ -1,9 +1,7 @@
 package com.cjm721.overloaded.cb.resources;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.util.ResourceLocation;
-import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.api.distmarker.OnlyIn;
+import net.minecraft.resources.ResourceLocation;
 
 import javax.annotation.Nonnull;
 import java.awt.geom.AffineTransform;
@@ -12,7 +10,6 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 
-@OnlyIn(Dist.CLIENT)
 public class ImageUtil {
   public static BufferedImage scaleDownToWidth(@Nonnull BufferedImage original, int width) {
     double scale = original.getWidth() / (double) width;
@@ -30,6 +27,6 @@ public class ImageUtil {
   }
 
   public static InputStream getTextureInputStream(ResourceLocation location) throws IOException {
-    return Minecraft.getInstance().getResourceManager().getResource(location).getInputStream();
+    return Minecraft.getInstance().getResourceManager().getResourceOrThrow(location).open();
   }
 }

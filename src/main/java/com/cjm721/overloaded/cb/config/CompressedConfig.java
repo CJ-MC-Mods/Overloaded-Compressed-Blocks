@@ -2,7 +2,7 @@ package com.cjm721.overloaded.cb.config;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import net.minecraftforge.fml.loading.FMLPaths;
+import net.neoforged.fml.loading.FMLPaths;
 
 import java.io.File;
 import java.io.FileReader;
@@ -31,25 +31,25 @@ public class CompressedConfig {
     }
 
     try {
-      File file = FMLPaths.CONFIGDIR.get().resolve("overloaded_compressed_blocks").toFile();
-      file.mkdirs();
+      File dir = FMLPaths.CONFIGDIR.get().resolve("overloaded_compressed_blocks").toFile();
+      dir.mkdirs();
 
-      file = file.toPath().resolve("compressed.json").toFile();
+      File file = dir.toPath().resolve("compressed.json").toFile();
 
       Gson gson = new GsonBuilder().setPrettyPrinting().create();
       if (!file.exists()) {
         String json = gson.toJson(defaults, defaults.getClass());
-        FileWriter writer = null;
-        writer = new FileWriter(file);
-        writer.write(json);
-        writer.flush();
-        writer.close();
+        try (FileWriter writer = new FileWriter(file)) {
+          writer.write(json);
+        }
         return entries = defaults;
       }
 
-      return entries = gson.fromJson(new FileReader(file), CompressedEntry[].class);
+      try (FileReader reader = new FileReader(file)) {
+        return entries = gson.fromJson(reader, CompressedEntry[].class);
+      }
     } catch (IOException e) {
-      throw new RuntimeException("Impossible Exception, file existed moments ago", e);
+      throw new RuntimeException("Failed to load compressed blocks config", e);
     }
   }
 }

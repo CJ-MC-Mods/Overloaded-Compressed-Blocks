@@ -1,222 +1,177 @@
 package com.cjm721.overloaded.cb.resources;
 
-import com.cjm721.overloaded.cb.CompressedBlocks;
 import com.cjm721.overloaded.cb.config.ClientConfig;
-import com.google.common.collect.Maps;
-import com.google.common.collect.Sets;
 import com.google.gson.JsonObject;
+import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
-import net.minecraft.profiler.IProfiler;
-import net.minecraft.resources.*;
-import net.minecraft.resources.data.IMetadataSectionSerializer;
-import net.minecraft.util.ResourceLocation;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.PackLocationInfo;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.metadata.MetadataSectionSerializer;
+import net.minecraft.server.packs.resources.IoSupplier;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.awt.image.WritableRaster;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Collection;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
-import java.util.function.Predicate;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static com.cjm721.overloaded.cb.CompressedBlocks.LOGGER;
 import static com.cjm721.overloaded.cb.CompressedBlocks.MODID;
 import static java.awt.image.BufferedImage.TYPE_INT_RGB;
-import static java.util.stream.Collectors.toList;
-import static java.util.stream.Collectors.toMap;
 
-public class BlockResourcePack implements IResourcePack {
+public class BlockResourcePack {
 
   public static final BlockResourcePack INSTANCE = new BlockResourcePack();
-  private static final ResourceLocation MISSING_TEXTURE = new ResourceLocation(MODID, "textures/missing.png");
+  private static final ResourceLocation MISSING_TEXTURE = ResourceLocation.fromNamespaceAndPath(MODID, "textures/missing.png");
+  private static final Set<String> NAMESPACES = Set.of(MODID);
+
+  private final Map<ResourceLocation, CompressedBlockAssets.CompressedResourceLocation> images = new ConcurrentHashMap<>();
+  private final Map<ResourceLocation, BufferedImage> imagesCache = new ConcurrentHashMap<>();
+  private final Map<ResourceLocation, String> clientResources = new ConcurrentHashMap<>();
+  private final Map<ResourceLocation, String> serverData = new ConcurrentHashMap<>();
 
   private BlockResourcePack() {
-    this.domains.add(MODID);
   }
-
-  private final Map<ResourceLocation, CompressedBlockAssets.CompressedResourceLocation> images = Maps.newHashMap();
-  final Map<ResourceLocation, BufferedImage> imagesCache = Maps.newHashMap();
-  private final Map<ResourceLocation, String> resource = Maps.newHashMap();
-
-  private final Set<String> domains = Sets.newHashSet();
 
   public void addImage(@Nonnull ResourceLocation res, @Nonnull CompressedBlockAssets.CompressedResourceLocation image) {
     images.put(res, image);
   }
 
-  void forceGenerateTextures() {
+  public void addClientResource(@Nonnull ResourceLocation res, @Nonnull String content) {
+    clientResources.put(res, content);
+  }
+
+  public void addServerData(@Nonnull ResourceLocation res, @Nonnull String content) {
+    serverData.put(res, content);
+  }
+
+  public void clearImageCache() {
+    imagesCache.clear();
+  }
+
+  public void forceGenerateTextures() {
+    if (images.isEmpty()) {
+      return;
+    }
     LOGGER.info("Force Texture Generation Started");
     Instant start = Instant.now();
-    imagesCache.putAll(images.entrySet().parallelStream().collect(toMap(entry -> entry.getKey(), entry -> generateTexture(entry.getValue()))));
-    LOGGER.info("Force Texture Generation Ended. Number of Textures: " + imagesCache.size() + " Time taken in seconds: " + ChronoUnit.SECONDS.between(start,Instant.now()));
+    images.entrySet().parallelStream()
+        .forEach(entry -> getOrGenerateImage(entry.getKey(), entry.getValue()));
+    LOGGER.info("Force Texture Generation Ended. Number of Textures: {} Time taken in seconds: {}",
+        imagesCache.size(), ChronoUnit.SECONDS.between(start, Instant.now()));
   }
 
-  public void addResouce(ResourceLocation res, String state) {
-    resource.put(res, state);
+  public PackResources createView(@Nonnull PackLocationInfo locationInfo, @Nonnull PackType packType) {
+    return new PackView(locationInfo, packType);
   }
 
-  public final void inject(IResourceManager manager) {
-    manager.addResourcePack(this);
-    if (manager instanceof IReloadableResourceManager) {
-      ((IReloadableResourceManager) manager).addReloadListener(new IFutureReloadListener() {
-        @Override
-        public CompletableFuture<Void> reload(IStage iStage, IResourceManager iResourceManager, IProfiler iProfiler, IProfiler iProfiler1, Executor executor, Executor executor1) {
-          iResourceManager.addResourcePack(BlockResourcePack.this);
-          return iStage.markCompleteAwaitingOthers(null);
-        }
-      });
-    }
-  }
-
-  @Override
-  @Nonnull
-  public InputStream getRootResourceStream(@Nonnull String fileName) throws IOException {
-    return null;
-  }
-
-  @Override
-  @Nonnull
-  public InputStream getResourceStream(@Nonnull ResourcePackType type, @Nonnull ResourceLocation location) throws IOException {
-    if (location.getPath().endsWith(".png")) {
-      return getImageInputStream(location);
-    } else {
-      String state = resource.get(location);
-
-      if (state != null) {
-        ByteArrayOutputStream os = new ByteArrayOutputStream();
-        os.write(state.getBytes());
-        return new ByteArrayInputStream(os.toByteArray());
+  private BufferedImage getOrGenerateImage(
+      @Nonnull ResourceLocation location,
+      @Nonnull CompressedBlockAssets.CompressedResourceLocation entry
+  ) {
+    BufferedImage image = imagesCache.get(location);
+    if (image == null) {
+      image = generateTexture(entry);
+      BufferedImage existing = imagesCache.putIfAbsent(location, image);
+      if (existing != null) {
+        image = existing;
       }
     }
-    System.err.println("Not Found: " + location.toString());
-    throw new FileNotFoundException(location.toString());
-  }
-
-  @Override
-  @Nonnull
-  public Collection<ResourceLocation> getAllResourceLocations(@Nonnull ResourcePackType type, @Nonnull String pathIn,
-                                                              int maxDepth, @Nonnull Predicate<String> filter) {
-    return resource.entrySet().stream().filter(e -> e.getKey().getPath().startsWith(pathIn)).map(e -> new
-        ResourceLocation
-        (e.getKey().getNamespace(), e.getKey().getPath()))
-        .collect(toList());
+    return image;
   }
 
   private InputStream getImageInputStream(@Nonnull ResourceLocation location) throws IOException {
-    BufferedImage image;
-    if (imagesCache.containsKey(location)) {
-      image = imagesCache.get(location);
-    } else {
-      image = generateTexture(images.get(location));
+    CompressedBlockAssets.CompressedResourceLocation entry = images.get(location);
+    if (entry == null) {
+      throw new IOException("No image registered for: " + location);
     }
 
-    if (image != null) {
-      imagesCache.put(location, image);
-      try (ByteArrayOutputStream os = new ByteArrayOutputStream()) {
-        ImageIO.write(image, "png", os);
-        return new ByteArrayInputStream(os.toByteArray());
-      }
+    BufferedImage image = getOrGenerateImage(location, entry);
+    try (ByteArrayOutputStream os = new ByteArrayOutputStream()) {
+      ImageIO.write(image, "png", os);
+      return new ByteArrayInputStream(os.toByteArray());
     }
-    LOGGER.warn("Not Found: " + location.toString());
-    throw new FileNotFoundException(location.toString());
-  }
-
-  @Override
-  public boolean resourceExists(@Nonnull ResourcePackType type, @Nonnull ResourceLocation location) {
-    return images.containsKey(location) || resource.containsKey(location);
-  }
-
-  @Override
-  @Nonnull
-  public Set<String> getResourceNamespaces(@Nonnull ResourcePackType type) {
-    return domains;
-  }
-
-  @Nullable
-  @Override
-  public <T> T getMetadata(@Nonnull IMetadataSectionSerializer<T> deserializer) throws IOException {
-    JsonObject packData = new JsonObject();
-    packData.addProperty("pack_format", 4);
-    packData.addProperty("description", "Overloaded Compressed Assets");
-    return deserializer.deserialize(packData);
-  }
-
-  @Override
-  @Nonnull
-  public String getName() {
-    return "Overloaded Compressed Textures";
-  }
-
-  @Override
-  public void close() throws IOException {
   }
 
   private static ResourceLocation findTexture(@Nonnull CompressedBlockAssets.CompressedResourceLocation locations) {
-    IResourceManager manager = Minecraft.getInstance().getResourceManager();
+    ResourceManager manager = Minecraft.getInstance().getResourceManager();
     String fileName = locations.baseBlock.getPath() + ".png";
 
     if (locations.baseTexture != null) {
-      ResourceLocation forceTexture = new ResourceLocation(locations.baseTexture);
-      if (manager.hasResource(forceTexture)) {
+      ResourceLocation forceTexture = ResourceLocation.parse(locations.baseTexture);
+      if (manager.getResource(forceTexture).isPresent()) {
         return forceTexture;
       } else {
-        CompressedBlocks.LOGGER.warn("Unable to find texture from config: " + locations.baseTexture);
+        LOGGER.warn("Unable to find texture from config: {}", locations.baseTexture);
         return MISSING_TEXTURE;
       }
     }
 
-    ResourceLocation vanillaPattern =
-        new ResourceLocation(locations.baseBlock.getNamespace(), "textures/block/" + fileName);
-    if (manager.hasResource(vanillaPattern)) {
+    ResourceLocation vanillaPattern = ResourceLocation.fromNamespaceAndPath(
+        locations.baseBlock.getNamespace(), "textures/block/" + fileName);
+    if (manager.getResource(vanillaPattern).isPresent()) {
       return vanillaPattern;
     }
 
-    ResourceLocation oldPattern =
-        new ResourceLocation(locations.baseBlock.getNamespace(), "textures/blocks/" + fileName);
-    if (manager.hasResource(oldPattern)) {
+    ResourceLocation oldPattern = ResourceLocation.fromNamespaceAndPath(
+        locations.baseBlock.getNamespace(), "textures/blocks/" + fileName);
+    if (manager.getResource(oldPattern).isPresent()) {
       return oldPattern;
     }
 
-    ResourceLocation baseDirectory =
-        new ResourceLocation(locations.baseBlock.getNamespace(), "textures/" + fileName);
-    if (manager.hasResource(baseDirectory)) {
+    ResourceLocation baseDirectory = ResourceLocation.fromNamespaceAndPath(
+        locations.baseBlock.getNamespace(), "textures/" + fileName);
+    if (manager.getResource(baseDirectory).isPresent()) {
       return baseDirectory;
     }
 
-    Collection<ResourceLocation> lastChance = manager.getAllResourceLocations("textures/", l -> l.endsWith(fileName));
+    Map<ResourceLocation, Resource> lastChance = manager.listResources(
+        "textures",
+        l -> !l.getNamespace().equals(MODID) && l.getPath().endsWith("/" + fileName)
+    );
 
     if (!lastChance.isEmpty()) {
-      return lastChance.iterator().next();
+      return lastChance.keySet().iterator().next();
     }
 
     return MISSING_TEXTURE;
   }
 
   static BufferedImage generateTexture(@Nonnull CompressedBlockAssets.CompressedResourceLocation locations) {
-    LOGGER.debug("Generating Texture for: " + locations.compressed);
+    LOGGER.debug("Generating Texture for: {}", locations.compressed);
 
     BufferedImage image;
     ResourceLocation toLoad = findTexture(locations);
-    try {
-      image = ImageIO.read(ImageUtil.getTextureInputStream(toLoad));
+    try (InputStream stream = ImageUtil.getTextureInputStream(toLoad)) {
+      image = ImageIO.read(stream);
     } catch (IOException e) {
-      LOGGER.warn("Unable to load texture: " + toLoad, e);
+      LOGGER.warn("Unable to load texture: {}", toLoad, e);
+      return new BufferedImage(1, 1, TYPE_INT_RGB);
+    }
+
+    if (image == null) {
+      LOGGER.warn("Decoded null image for texture: {}", toLoad);
       return new BufferedImage(1, 1, TYPE_INT_RGB);
     }
 
     int scale = locations.compressionAmount + 1;
-
     int squareSize = Math.min(image.getWidth(), image.getHeight());
 
     WritableRaster raster = image.getColorModel().createCompatibleWritableRaster(squareSize * scale, squareSize * scale);
-
     int[] pixels = image.getData().getPixels(0, 0, squareSize, squareSize, (int[]) null);
 
     for (int x = 0; x < scale; x++) {
@@ -225,11 +180,122 @@ public class BlockResourcePack implements IResourcePack {
       }
     }
 
-    BufferedImage compressedImage = new BufferedImage(image.getColorModel(), raster, false, null);
+    BufferedImage compressedImage = new BufferedImage(image.getColorModel(), raster, image.isAlphaPremultiplied(), null);
 
-    if (compressedImage.getWidth() > ClientConfig.INSTANCE.maxTextureWidth.get()) {
-      compressedImage = ImageUtil.scaleDownToWidth(compressedImage, ClientConfig.INSTANCE.maxTextureWidth.get());
+    int maxWidth = ClientConfig.INSTANCE != null ? ClientConfig.INSTANCE.maxTextureWidth.get() : 256;
+    if (compressedImage.getWidth() > maxWidth) {
+      compressedImage = ImageUtil.scaleDownToWidth(compressedImage, maxWidth);
     }
     return compressedImage;
+  }
+
+  private class PackView implements PackResources {
+    private final PackLocationInfo locationInfo;
+    private final PackType packType;
+
+    private PackView(PackLocationInfo locationInfo, PackType packType) {
+      this.locationInfo = locationInfo;
+      this.packType = packType;
+    }
+
+    @Nullable
+    @Override
+    public IoSupplier<InputStream> getRootResource(String... elements) {
+      if (elements.length == 1 && "pack.mcmeta".equals(elements[0])) {
+        JsonObject root = new JsonObject();
+        root.add("pack", createPackMetadataJson());
+        byte[] bytes = root.toString().getBytes(StandardCharsets.UTF_8);
+        return () -> new ByteArrayInputStream(bytes);
+      }
+      return null;
+    }
+
+    @Nullable
+    @Override
+    public IoSupplier<InputStream> getResource(PackType type, ResourceLocation location) {
+      if (type != this.packType) {
+        return null;
+      }
+
+      if (type == PackType.CLIENT_RESOURCES) {
+        if (location.getPath().endsWith(".png") && images.containsKey(location)) {
+          return () -> getImageInputStream(location);
+        }
+        String content = clientResources.get(location);
+        if (content != null) {
+          byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+          return () -> new ByteArrayInputStream(bytes);
+        }
+      } else if (type == PackType.SERVER_DATA) {
+        String content = serverData.get(location);
+        if (content != null) {
+          byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+          return () -> new ByteArrayInputStream(bytes);
+        }
+      }
+      return null;
+    }
+
+    @Override
+    public void listResources(PackType type, String namespace, String path, ResourceOutput resourceOutput) {
+      if (type != this.packType || !MODID.equals(namespace)) {
+        return;
+      }
+
+      String prefix = path.isEmpty() ? "" : (path.endsWith("/") ? path : path + "/");
+
+      if (type == PackType.CLIENT_RESOURCES) {
+        for (ResourceLocation loc : images.keySet()) {
+          if (loc.getNamespace().equals(namespace) && loc.getPath().startsWith(prefix)) {
+            resourceOutput.accept(loc, () -> getImageInputStream(loc));
+          }
+        }
+        for (Map.Entry<ResourceLocation, String> entry : clientResources.entrySet()) {
+          ResourceLocation loc = entry.getKey();
+          if (loc.getNamespace().equals(namespace) && loc.getPath().startsWith(prefix)) {
+            byte[] bytes = entry.getValue().getBytes(StandardCharsets.UTF_8);
+            resourceOutput.accept(loc, () -> new ByteArrayInputStream(bytes));
+          }
+        }
+      } else if (type == PackType.SERVER_DATA) {
+        for (Map.Entry<ResourceLocation, String> entry : serverData.entrySet()) {
+          ResourceLocation loc = entry.getKey();
+          if (loc.getNamespace().equals(namespace) && loc.getPath().startsWith(prefix)) {
+            byte[] bytes = entry.getValue().getBytes(StandardCharsets.UTF_8);
+            resourceOutput.accept(loc, () -> new ByteArrayInputStream(bytes));
+          }
+        }
+      }
+    }
+
+    @Override
+    public Set<String> getNamespaces(PackType type) {
+      return type == this.packType ? NAMESPACES : Set.of();
+    }
+
+    @Nullable
+    @Override
+    public <T> T getMetadataSection(MetadataSectionSerializer<T> deserializer) {
+      if ("pack".equals(deserializer.getMetadataSectionName())) {
+        return deserializer.fromJson(createPackMetadataJson());
+      }
+      return null;
+    }
+
+    private JsonObject createPackMetadataJson() {
+      JsonObject packData = new JsonObject();
+      packData.addProperty("pack_format", SharedConstants.getCurrentVersion().getPackVersion(packType));
+      packData.addProperty("description", "Overloaded Compressed Assets");
+      return packData;
+    }
+
+    @Override
+    public PackLocationInfo location() {
+      return locationInfo;
+    }
+
+    @Override
+    public void close() {
+    }
   }
 }
