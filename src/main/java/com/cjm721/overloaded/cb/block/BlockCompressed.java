@@ -12,9 +12,19 @@ import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.level.block.Block;
 
 import javax.annotation.Nonnull;
+import java.math.RoundingMode;
+import java.text.DecimalFormat;
 import java.util.List;
 
 public class BlockCompressed extends Block {
+
+  private static final DecimalFormat NUMBER_FORMAT;
+
+  static {
+    NUMBER_FORMAT = new DecimalFormat("#,###");
+    NUMBER_FORMAT.setRoundingMode(RoundingMode.HALF_DOWN);
+    NUMBER_FORMAT.setMaximumFractionDigits(0);
+  }
 
   private final ResourceLocation registryName;
   private final Block baseBlock;
@@ -39,7 +49,7 @@ public class BlockCompressed extends Block {
   @Override
   public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltip, TooltipFlag flagIn) {
     if (ClientConfig.INSTANCE != null && ClientConfig.INSTANCE.showHardness.get()) {
-      tooltip.add(Component.literal(String.format("Hardness: %,d", Math.round((double) this.defaultDestroyTime()))));
+      tooltip.add(Component.literal(String.format("Hardness: %s", NUMBER_FORMAT.format(this.defaultDestroyTime()))));
     }
 
     super.appendHoverText(stack, context, tooltip, flagIn);

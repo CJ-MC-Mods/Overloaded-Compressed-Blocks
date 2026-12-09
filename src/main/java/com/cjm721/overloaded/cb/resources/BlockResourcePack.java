@@ -25,9 +25,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.cjm721.overloaded.cb.CompressedBlocks.LOGGER;
 import static com.cjm721.overloaded.cb.CompressedBlocks.MODID;
@@ -40,9 +43,12 @@ public class BlockResourcePack {
   private static final Set<String> NAMESPACES = Set.of(MODID);
 
   private final Map<ResourceLocation, CompressedBlockAssets.CompressedResourceLocation> images = new ConcurrentHashMap<>();
-  private final Map<ResourceLocation, BufferedImage> imagesCache = new ConcurrentHashMap<>();
   private final Map<ResourceLocation, String> clientResources = new ConcurrentHashMap<>();
   private final Map<ResourceLocation, String> serverData = new ConcurrentHashMap<>();
+
+  private Map<ResourceLocation, TextureEntry> imagesCache = new ConcurrentHashMap<>();
+  private Map<ResourceLocation, TextureEntry> oldImageCache = new ConcurrentHashMap<>();
+  private final AtomicInteger progressCount = new AtomicInteger();
 
   private BlockResourcePack() {
   }
@@ -59,18 +65,61 @@ public class BlockResourcePack {
     serverData.put(res, content);
   }
 
-  public void clearImageCache() {
-    imagesCache.clear();
+  public void reloadImageCache() {
+    if (!imagesCache.isEmpty()) {
+      oldImageCache = imagesCache;
+      imagesCache = new ConcurrentHashMap<>();
+    }
   }
 
   public void forceGenerateTextures() {
-    if (images.isEmpty()) {
+    int total = images.size();
+    if (total == 0) {
       return;
     }
-    LOGGER.info("Force Texture Generation Started");
+
+    LOGGER.info("Force Texture Generation Started for {} textures.", total);
     Instant start = Instant.now();
-    images.entrySet().parallelStream()
-        .forEach(entry -> getOrGenerateImage(entry.getKey(), entry.getValue()));
+    progressCount.set(0);
+
+    int availableProcessors = Runtime.getRuntime().availableProcessors();
+    int threadsToKeepFree = ClientConfig.INSTANCE != null ? ClientConfig.INSTANCE.threadsToKeepFree.get() : 2;
+    int poolSize = Math.min(availableProcessors, Math.max(1, availableProcessors - threadsToKeepFree));
+
+    ForkJoinPool pool = new ForkJoinPool(poolSize);
+    Thread monitoringThread = new Thread(() -> {
+      while (!Thread.currentThread().isInterrupted()) {
+        int done = progressCount.get();
+        LOGGER.info("Texture Generation is at {} out of {}", done, total);
+        if (done >= total) {
+          break;
+        }
+        try {
+          Thread.sleep(1000);
+        } catch (InterruptedException e) {
+          break;
+        }
+      }
+    }, "TextureGenerationLogger");
+    monitoringThread.setDaemon(true);
+    monitoringThread.start();
+
+    try {
+      pool.submit(() -> images.entrySet().parallelStream()
+          .forEach(entry -> getOrGenerateImage(entry.getKey(), entry.getValue()))).get();
+    } catch (Exception e) {
+      LOGGER.error("Failed to generate textures", e);
+      throw new RuntimeException(e);
+    } finally {
+      pool.shutdown();
+      monitoringThread.interrupt();
+      try {
+        monitoringThread.join();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+
     LOGGER.info("Force Texture Generation Ended. Number of Textures: {} Time taken in seconds: {}",
         imagesCache.size(), ChronoUnit.SECONDS.between(start, Instant.now()));
   }
@@ -79,19 +128,19 @@ public class BlockResourcePack {
     return new PackView(locationInfo, packType);
   }
 
-  private BufferedImage getOrGenerateImage(
+  private TextureEntry getOrGenerateImage(
       @Nonnull ResourceLocation location,
       @Nonnull CompressedBlockAssets.CompressedResourceLocation entry
   ) {
-    BufferedImage image = imagesCache.get(location);
-    if (image == null) {
-      image = generateTexture(entry);
-      BufferedImage existing = imagesCache.putIfAbsent(location, image);
+    TextureEntry cached = imagesCache.get(location);
+    if (cached == null) {
+      cached = generateTexture(location, entry);
+      TextureEntry existing = imagesCache.putIfAbsent(location, cached);
       if (existing != null) {
-        image = existing;
+        cached = existing;
       }
     }
-    return image;
+    return cached;
   }
 
   private InputStream getImageInputStream(@Nonnull ResourceLocation location) throws IOException {
@@ -100,9 +149,9 @@ public class BlockResourcePack {
       throw new IOException("No image registered for: " + location);
     }
 
-    BufferedImage image = getOrGenerateImage(location, entry);
+    TextureEntry imageEntry = getOrGenerateImage(location, entry);
     try (ByteArrayOutputStream os = new ByteArrayOutputStream()) {
-      ImageIO.write(image, "png", os);
+      ImageIO.write(imageEntry.image, "png", os);
       return new ByteArrayInputStream(os.toByteArray());
     }
   }
@@ -151,42 +200,84 @@ public class BlockResourcePack {
     return MISSING_TEXTURE;
   }
 
-  static BufferedImage generateTexture(@Nonnull CompressedBlockAssets.CompressedResourceLocation locations) {
-    LOGGER.debug("Generating Texture for: {}", locations.compressed);
+  TextureEntry generateTexture(
+      @Nonnull ResourceLocation key,
+      @Nonnull CompressedBlockAssets.CompressedResourceLocation locations
+  ) {
+    try {
+      LOGGER.debug("Generating Texture for: {}", locations.compressed);
 
-    BufferedImage image;
-    ResourceLocation toLoad = findTexture(locations);
-    try (InputStream stream = ImageUtil.getTextureInputStream(toLoad)) {
-      image = ImageIO.read(stream);
-    } catch (IOException e) {
-      LOGGER.warn("Unable to load texture: {}", toLoad, e);
-      return new BufferedImage(1, 1, TYPE_INT_RGB);
-    }
-
-    if (image == null) {
-      LOGGER.warn("Decoded null image for texture: {}", toLoad);
-      return new BufferedImage(1, 1, TYPE_INT_RGB);
-    }
-
-    int scale = locations.compressionAmount + 1;
-    int squareSize = Math.min(image.getWidth(), image.getHeight());
-
-    WritableRaster raster = image.getColorModel().createCompatibleWritableRaster(squareSize * scale, squareSize * scale);
-    int[] pixels = image.getData().getPixels(0, 0, squareSize, squareSize, (int[]) null);
-
-    for (int x = 0; x < scale; x++) {
-      for (int y = 0; y < scale; y++) {
-        raster.setPixels(x * squareSize, y * squareSize, squareSize, squareSize, pixels);
+      int maxWidth = ClientConfig.INSTANCE != null ? ClientConfig.INSTANCE.maxTextureWidth.get() : 256;
+      BufferedImage image;
+      ResourceLocation toLoad = findTexture(locations);
+      try (InputStream stream = ImageUtil.getTextureInputStream(toLoad)) {
+        image = ImageIO.read(stream);
+      } catch (IOException e) {
+        LOGGER.warn("Unable to load texture: {}", toLoad, e);
+        return new TextureEntry(null, key, new BufferedImage(1, 1, TYPE_INT_RGB), maxWidth);
       }
-    }
 
-    BufferedImage compressedImage = new BufferedImage(image.getColorModel(), raster, image.isAlphaPremultiplied(), null);
+      if (image == null) {
+        LOGGER.warn("Decoded null image for texture: {}", toLoad);
+        return new TextureEntry(null, key, new BufferedImage(1, 1, TYPE_INT_RGB), maxWidth);
+      }
 
-    int maxWidth = ClientConfig.INSTANCE != null ? ClientConfig.INSTANCE.maxTextureWidth.get() : 256;
-    if (compressedImage.getWidth() > maxWidth) {
-      compressedImage = ImageUtil.scaleDownToWidth(compressedImage, maxWidth);
+      int[] pixels = getPixelsForImage(image);
+
+      TextureEntry oldEntry = oldImageCache.get(key);
+      if (oldEntry != null && oldEntry.baseImage != null && oldEntry.maxTextureWidth == maxWidth) {
+        int[] oldPixels = getPixelsForImage(oldEntry.baseImage);
+        if (Arrays.equals(pixels, oldPixels)) {
+          LOGGER.debug("Using Cached Texture for: {}", locations.compressed);
+          return oldEntry;
+        }
+      }
+
+      int scale = locations.compressionAmount + 1;
+      int squareSize = Math.min(image.getWidth(), image.getHeight());
+
+      BufferedImage compressedBaseImage = image;
+      if (squareSize > maxWidth / scale) {
+        compressedBaseImage = ImageUtil.scaleDownToWidth(compressedBaseImage, Math.max(maxWidth / scale, 1));
+        squareSize = Math.min(compressedBaseImage.getWidth(), compressedBaseImage.getHeight());
+        pixels = getPixelsForImage(compressedBaseImage);
+      }
+
+      BufferedImage compressedImage;
+      if (compressedBaseImage.getWidth() == 1 && compressedBaseImage.getHeight() == 1) {
+        compressedImage = compressedBaseImage;
+      } else {
+        int newSize = squareSize * scale;
+        WritableRaster raster = compressedBaseImage.getColorModel().createCompatibleWritableRaster(newSize, newSize);
+        for (int x = 0; x < scale; x++) {
+          for (int y = 0; y < scale; y++) {
+            raster.setPixels(x * squareSize, y * squareSize, squareSize, squareSize, pixels);
+          }
+        }
+        compressedImage = new BufferedImage(
+            compressedBaseImage.getColorModel(),
+            raster,
+            compressedBaseImage.isAlphaPremultiplied(),
+            null
+        );
+      }
+
+      if (compressedImage.getWidth() > maxWidth) {
+        compressedImage = ImageUtil.scaleDownToWidth(compressedImage, maxWidth);
+      }
+
+      return new TextureEntry(image, key, compressedImage, maxWidth);
+    } catch (Exception e) {
+      LOGGER.error("Unable to generate {} texture", key, e);
+      throw new RuntimeException(e);
+    } finally {
+      progressCount.incrementAndGet();
     }
-    return compressedImage;
+  }
+
+  private static int[] getPixelsForImage(BufferedImage image) {
+    int squareSize = Math.min(image.getWidth(), image.getHeight());
+    return image.getData().getPixels(0, 0, squareSize, squareSize, (int[]) null);
   }
 
   private class PackView implements PackResources {

@@ -140,7 +140,7 @@ public class CompressedBlocks {
         @Override
         public PackResources openPrimary(PackLocationInfo info) {
           if (packType == PackType.CLIENT_RESOURCES) {
-            BlockResourcePack.INSTANCE.clearImageCache();
+            BlockResourcePack.INSTANCE.reloadImageCache();
           }
           return BlockResourcePack.INSTANCE.createView(info, packType);
         }

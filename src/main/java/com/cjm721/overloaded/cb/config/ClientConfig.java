@@ -21,6 +21,7 @@ public class ClientConfig {
   public final ModConfigSpec.BooleanValue showHardness;
   public final ModConfigSpec.IntValue maxTextureWidth;
   public final ModConfigSpec.BooleanValue generateTexturesLazy;
+  public final ModConfigSpec.IntValue threadsToKeepFree;
 
   ClientConfig(ModConfigSpec.Builder builder) {
     maxTextureWidth = builder.comment("The max width of a single tiled texture.")
@@ -31,5 +32,8 @@ public class ClientConfig {
 
     showHardness = builder.comment("Should hardness be shown on the tooltip")
         .define("showHardness", true);
+
+    threadsToKeepFree = builder.comment("How many system threads to keep free when generating textures. Smaller values mean faster generation but can cause 100% CPU utilization. Will always use at least 1 thread")
+        .defineInRange("threadsToKeepFree", 2, 0, Integer.MAX_VALUE);
   }
 }
